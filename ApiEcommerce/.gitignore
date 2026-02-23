@@ -1,0 +1,29 @@
+## Compilación
+bin/
+obj/
+
+## Base de datos SQLite (se genera localmente con 'dotnet ef database update')
+*.db
+*.db-shm
+*.db-wal
+
+## Visual Studio / VS Code
+.vs/
+*.user
+*.suo
+.vscode/
+
+## JetBrains Rider
+.idea/
+
+## Archivos del sistema operativo
+.DS_Store
+Thumbs.db
+
+## Imágenes subidas por usuarios en tiempo de ejecución
+wwwroot/ProductsImages/
+
+## Certificados y secretos locales
+*.pfx
+*.p12
+*.key

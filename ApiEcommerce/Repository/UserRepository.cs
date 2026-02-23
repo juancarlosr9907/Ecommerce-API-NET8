@@ -1,0 +1,176 @@
+using System;
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using System.Text;
+using ApiEcommerce.Models;
+using ApiEcommerce.Models.Dtos;
+using ApiEcommerce.Repository.IRepository;
+using Mapster;
+using Microsoft.AspNetCore.Identity;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.IdentityModel.Tokens;
+
+
+namespace ApiEcommerce.Repository;
+
+public class UserRepository : IUserRepository
+{
+    public readonly AplicationDbContext _db;
+    private string? secretKey;
+
+    private readonly UserManager<ApplicationUser>_userManager;
+    private readonly RoleManager<IdentityRole> _roleManager;
+
+    // ...existing code...
+
+
+    public UserRepository(AplicationDbContext db, IConfiguration configuration, UserManager<ApplicationUser> userManager, RoleManager<IdentityRole> roleManager)
+    {
+        _db = db;
+        secretKey=configuration.GetValue<string>("ApiSettings:SecretKey");
+        _userManager=userManager;
+        _roleManager=roleManager;
+    }
+
+    public ApplicationUser? GetUser(string id)
+    {
+        return _db.ApplicationUsers.FirstOrDefault(u => u.Id == id);
+    }
+
+    public ICollection<ApplicationUser> GetUsers()
+    {
+        return _db.ApplicationUsers.OrderBy(u => u.UserName).ToList();
+    }
+
+    public bool IsUniqueUser(string username)
+    {
+        return !_db.Users.Any(u=>u.UserName.ToLower().Trim() == username.ToLower().Trim());
+    }
+
+
+    
+
+    public async Task<UserLoginResponseDto>Login(UserLoginDto userLoginDto)
+    {
+        if(string.IsNullOrEmpty(userLoginDto.Username))
+        {
+            return new UserLoginResponseDto()
+            {
+                Token="",
+                User=null,
+                Message="El Username es requerido"
+            };
+        }
+        var user= await _db.ApplicationUsers.FirstOrDefaultAsync<ApplicationUser>(u => u.UserName !=null && u.UserName.ToLower().Trim() == userLoginDto.Username.ToLower().Trim());
+        if(user==null)
+        {
+            return new UserLoginResponseDto()
+            {
+                Token="", 
+                User=null,
+                Message="Username no encontrado"
+            };
+        }
+
+        if(userLoginDto.Password==null)
+        {
+            return new UserLoginResponseDto()
+            {
+                Token="",
+                User=null,
+                Message="La contraseña es requerida"
+            };
+        }
+        bool isValid=await _userManager.CheckPasswordAsync(user,userLoginDto.Password);
+
+        if(!isValid)
+        {
+            return new UserLoginResponseDto()
+            {
+                Token="",
+                User=null,
+                Message="Credenciales incorrectas"
+            };
+        }
+
+        //JWT
+        var handlerToken=new JwtSecurityTokenHandler();
+        if (string.IsNullOrWhiteSpace(secretKey))
+        {
+            throw new InvalidOperationException("Secret key no esta configurada");
+        }
+
+        var roles = await _userManager.GetRolesAsync(user);
+        var key = Encoding.UTF8.GetBytes(secretKey);
+        var tokenDescriptor=new SecurityTokenDescriptor
+        {
+            Subject=new ClaimsIdentity(new[]
+            {
+                new Claim("id",user.Id.ToString()),
+                new Claim("username",user.UserName??String.Empty    ),
+                new Claim(ClaimTypes.Role, roles.FirstOrDefault() ?? string.Empty),
+            }
+            ),
+            Expires=DateTime.UtcNow.AddHours(2),
+            SigningCredentials=new SigningCredentials(new SymmetricSecurityKey(key),SecurityAlgorithms.HmacSha256Signature)
+        };
+        var token=handlerToken.CreateToken(tokenDescriptor);
+        return new UserLoginResponseDto()
+        {
+            Token=handlerToken.WriteToken(token),
+            User=user.Adapt<UserDataDto>(),
+            Message="Login exitoso"
+        };
+    }
+
+
+
+
+
+    public async Task<UserDataDto> Register(CreateUserDto createUserDto)
+    {
+        //comprobaciones
+         if(string.IsNullOrEmpty(createUserDto.Username))
+        {
+            throw new ArgumentNullException("El Username es requerido");
+        }
+    
+        if(createUserDto.Password==null)
+        {
+            throw new ArgumentNullException("La contraseña es requerida");
+        }
+        //creacion del objeto
+        var user=new ApplicationUser()
+        {
+            UserName=createUserDto.Username,
+            Email=createUserDto.Username,
+            NormalizedEmail=createUserDto.Username.ToUpper(),
+            Name=createUserDto.Name
+        };
+        //coge la contraseña y la hashea, luego guarda el usuario en la base de datos
+        var result=await _userManager.CreateAsync(user,createUserDto.Password);
+        
+        //si se ha creado el usuario correctamente, se le asigna un rol
+        if(result.Succeeded)
+        {
+            //si el rol no se especifica, se asigna el rol "User" por defecto
+            var userRole=createUserDto.Role ?? "User";
+
+            var roleExists=await _roleManager.RoleExistsAsync(userRole);
+            if(!roleExists)
+            {
+                var identityRole=new IdentityRole(userRole);
+                await _roleManager.CreateAsync(identityRole);
+            }
+            //unimos el usuario con el rol
+            await _userManager.AddToRoleAsync(user,userRole); 
+
+            //devuelve el usuario creado
+            var createdUser=_db.ApplicationUsers.FirstOrDefault(u => u.UserName == createUserDto.Username);
+            return createdUser.Adapt<UserDataDto>();
+        }
+        var errors=string.Join(", ",result.Errors.Select(e => e.Description));
+        throw new ApplicationException($"No se pudo registrar el usuario. Errores: {errors}");
+        
+    }
+}
